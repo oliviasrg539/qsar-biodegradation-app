@@ -1,4 +1,5 @@
 import io
+import re
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -30,16 +31,16 @@ st.set_page_config(
     layout="wide"
 )
 
-FEATURES = ["nHM", "C%", "nO", "nN", "nX"]
 TARGET = "class"
 RANDOM_STATE = 3009
 TEST_SIZE = 0.20
 THRESHOLD = 0.50
 
 st.title("Pengembangan Aplikasi Prediksi Biodegradabilitas Senyawa Kimia")
+st.subheader("Menggunakan Metode Regresi Logistik Biner Berbasis Python dan Streamlit")
 st.caption(
     "Project UAS Machine Learning | Regresi Logistik Biner berbasis Python dan Streamlit | "
-    "Dataset QSAR Biodegradation – UCI Machine Learning Repository"
+    "Dataset QSAR Biodegradation – UCI Machine Learning Repository | 41 molecular descriptors"
 )
 st.markdown(
     "**Nama:** Nur Olivia Siregar  |  **NIM:** 230803009"
@@ -47,23 +48,117 @@ st.markdown(
 st.write(
     "Aplikasi ini bertujuan memprediksi kategori biodegradabilitas senyawa kimia, "
     "yaitu Ready Biodegradable (RB = 1) atau Not Ready Biodegradable (NRB = 0), "
-    "berdasarkan lima molecular descriptors: nHM, C%, nO, nN, dan nX."
+    "berdasarkan seluruh 41 molecular descriptors numerik dari dataset UCI."
 )
 
 # ============================================================
 # FUNGSI BANTU
 # ============================================================
+def normalize_column_names(df):
+    """Menormalkan header agar nama descriptor konsisten."""
+    df = df.copy()
+    normalized = []
+    for col in df.columns:
+        name = str(col).replace("\ufeff", "").replace("\xa0", " ").strip()
+        name = re.sub(r"\s+", "", name)
+        normalized.append(name)
+
+    df.columns = normalized
+
+    # Alias umum dari file CSV/Excel yang mungkin berbeda penulisannya.
+    aliases = {
+        "nhm": "nHM",
+        "Nhm": "nHM",
+        "c%": "C%",
+        "co": "C%",
+        "no": "nO",
+        "nn": "nN",
+        "nx": "nX",
+        "Class": "class",
+        "CLASS": "class",
+    }
+    rename_map = {}
+    for col in df.columns:
+        key = col.lower()
+        if key in aliases:
+            rename_map[col] = aliases[key]
+    if rename_map:
+        df = df.rename(columns=rename_map)
+    return df
+
+
+UCI_COLUMNS = [
+    "SpMax_L", "J_Dz(e)", "nHM", "F01[N-N]", "F04[C-N]", "NssssC",
+    "nCb-", "C%", "nCp", "nO", "F03[C-N]", "SdssC", "HyWi_B(m)",
+    "LOC", "SM6_L", "F03[C-O]", "Me", "Mi", "nN-N", "nArNO2",
+    "nCRX3", "SpPosA_B(p)", "nCIR", "B01[C-Br]", "B03[C-Cl]", "N-073",
+    "SpMax_A", "Psi_i_1d", "B04[C-Br]", "SdO", "TI2_L", "nCrt",
+    "C-026", "F02[C-N]", "nHDon", "SpMax_B(m)", "Psi_i_A", "nN",
+    "SM6_B(m)", "nArCOOR", "nX", "class"
+]
+
+# Seluruh 41 molecular descriptors dari dataset UCI digunakan sebagai prediktor.
+FEATURES = UCI_COLUMNS[:-1]
+
+
 def read_uploaded(uploaded_file):
-    """Membaca CSV atau seluruh sheet dari Excel."""
+    """
+    Membaca CSV atau seluruh sheet Excel.
+    Mendukung CSV dengan header dan file CSV UCI tanpa header.
+    """
     raw = uploaded_file.getvalue()
     filename = uploaded_file.name.lower()
+    required = set(FEATURES + [TARGET])
 
     if filename.endswith(".csv"):
+        # Baca dengan header terlebih dahulu.
         try:
-            df = pd.read_csv(io.BytesIO(raw), sep=None, engine="python")
+            df = pd.read_csv(
+                io.BytesIO(raw),
+                sep=None,
+                engine="python",
+                encoding="utf-8-sig"
+            )
         except Exception:
-            df = pd.read_csv(io.BytesIO(raw), encoding="latin-1")
-        df.columns = [str(col).strip() for col in df.columns]
+            df = pd.read_csv(
+                io.BytesIO(raw),
+                encoding="latin-1",
+                sep=None,
+                engine="python"
+            )
+
+        df = normalize_column_names(df)
+
+        # Jika file merupakan CSV UCI tanpa header, pasang nama 42 kolom
+        # berdasarkan urutan descriptor resmi pada dataset QSAR Biodegradation.
+        missing_required = required.difference(df.columns)
+        if missing_required and len(df.columns) in (len(UCI_COLUMNS), len(FEATURES) + 1):
+            try:
+                raw_df = pd.read_csv(
+                    io.BytesIO(raw),
+                    header=None,
+                    sep=None,
+                    engine="python",
+                    encoding="utf-8-sig"
+                )
+            except Exception:
+                raw_df = pd.read_csv(
+                    io.BytesIO(raw),
+                    header=None,
+                    sep=None,
+                    engine="python",
+                    encoding="latin-1"
+                )
+
+            if raw_df.shape[1] == len(UCI_COLUMNS):
+                raw_df.columns = UCI_COLUMNS
+                df = normalize_column_names(raw_df)
+            elif raw_df.shape[1] == len(FEATURES) + 1:
+                raw_df.columns = FEATURES + [TARGET]
+                df = normalize_column_names(raw_df)
+
+        # Untuk pemodelan 41 prediktor, file harus memuat seluruh 41 descriptor dan target.
+        # CSV dengan subset fitur tidak digunakan untuk training model 41 prediktor ini.
         return {"CSV": df}
 
     if filename.endswith(".xlsx"):
@@ -72,7 +167,10 @@ def read_uploaded(uploaded_file):
             sheet_name=None,
             engine="openpyxl"
         )
-        return {str(name): frame for name, frame in sheets.items()}
+        normalized_sheets = {}
+        for name, frame in sheets.items():
+            normalized_sheets[str(name).strip()] = normalize_column_names(frame)
+        return normalized_sheets
 
     raise ValueError("Format file tidak didukung. Gunakan CSV atau XLSX.")
 
@@ -140,8 +238,7 @@ uploaded = st.file_uploader(
     "Unggah dataset QSAR dalam format Excel (.xlsx) atau CSV (.csv)",
     type=["xlsx", "csv"],
     help=(
-        "Disarankan mengunggah QSAR_Biodegradation_UAS.xlsx yang memiliki "
-        "sheet Dataset_Model_UAS dan Data_Lengkap_Asli_UCI."
+        "Gunakan dataset.xlsx dengan 41 descriptor dan target class."
     )
 )
 
@@ -157,8 +254,8 @@ except Exception as exc:
 
 sheet_names = list(all_sheets.keys())
 default_eda_sheet = (
-    "Dataset_Model_UAS"
-    if "Dataset_Model_UAS" in sheet_names
+    "Data_Lengkap_Asli_UCI"
+    if "Data_Lengkap_Asli_UCI" in sheet_names
     else sheet_names[0]
 )
 
@@ -182,7 +279,7 @@ else:
 source_df.columns = [str(col).strip() for col in source_df.columns]
 
 # ============================================================
-# TAB C, D, E
+# TAB A–J: dataset menggunakan seluruh 41 molecular descriptors
 # ============================================================
 tab_a, tab_b, tab_c, tab_d, tab_e, tab_f, tab_g, tab_h, tab_i, tab_j = st.tabs([
     "A. Persiapan Dataset",
@@ -206,7 +303,7 @@ with tab_a:
         "Project ini menggunakan dataset QSAR Biodegradation dari UCI Machine Learning Repository. "
         "Dataset memuat hasil pengamatan biodegradasi eksperimental dan bukan data simulasi. "
         "Tujuan pemodelan adalah memperkirakan apakah suatu senyawa termasuk Ready Biodegradable (RB) "
-        "atau Not Ready Biodegradable (NRB) berdasarkan descriptor molekuler."
+        "atau Not Ready Biodegradable (NRB) berdasarkan seluruh 41 descriptor molekuler."
     )
 
     # Use the full source sheet when available; otherwise describe the uploaded model data.
@@ -223,7 +320,7 @@ with tab_a:
     meta_cols_a[0].metric("Jumlah observasi", f"{n_observations_a:,}")
     meta_cols_a[1].metric(
         "Prediktor pada sumber",
-        f"{n_original_predictors_a}" if has_full_descriptor_a else "5 dipilih"
+        f"{n_original_predictors_a}" if has_full_descriptor_a else "Tidak lengkap"
     )
     meta_cols_a[2].metric("Prediktor model", f"{n_model_predictors_a}")
     meta_cols_a[3].metric("Prediktor numerik", f"{numeric_model_features_a}")
@@ -264,7 +361,7 @@ with tab_a:
     st.write(
         "Permasalahan yang dikaji adalah bagaimana menggunakan karakteristik molekuler suatu senyawa "
         "untuk memperkirakan kategori biodegradabilitasnya. Model dibentuk sebagai supervised binary "
-        "classification dengan lima prediktor numerik dan satu target biner. Hasil model berupa "
+        "classification dengan seluruh 41 prediktor numerik dan satu target biner. Hasil model berupa "
         "probabilitas kelas RB dan NRB, kemudian probabilitas tersebut diubah menjadi label menggunakan threshold."
     )
     st.write(
@@ -273,18 +370,31 @@ with tab_a:
     )
 
     st.subheader("3. Prediktor dan target yang digunakan")
+    kamus_a = all_sheets.get("Kamus_Variabel", pd.DataFrame())
+    definition_lookup_a = {}
+    kamus_name_col_a = (
+        "Namavariabel" if "Namavariabel" in kamus_a.columns
+        else "Nama variabel"
+    )
+    if not kamus_a.empty and kamus_name_col_a in kamus_a.columns:
+        for _, row_a in kamus_a.iterrows():
+            name_a = str(row_a.get(kamus_name_col_a, "")).strip()
+            definition_a = row_a.get("KeteranganIndonesia", row_a.get("Keterangan Indonesia"))
+            if pd.isna(definition_a) or not str(definition_a).strip():
+                definition_a = row_a.get(
+                    "DefinisisesuaiUCI",
+                    row_a.get("Definisi sesuai UCI", "Descriptor QSAR")
+                )
+            definition_lookup_a[name_a] = str(definition_a)
+
     variable_definition_a = pd.DataFrame({
-        "Variabel": ["nHM", "C%", "nO", "nN", "nX", "class"],
-        "Peran": ["Prediktor X₁", "Prediktor X₂", "Prediktor X₃", "Prediktor X₄", "Prediktor X₅", "Target Y"],
+        "Variabel": FEATURES + [TARGET],
+        "Peran": [f"Prediktor X{j}" for j in range(1, len(FEATURES) + 1)] + ["Target Y"],
         "Definisi": [
-            "Jumlah atom berat dalam molekul.",
-            "Persentase atom karbon dalam molekul.",
-            "Jumlah atom oksigen dalam molekul.",
-            "Jumlah atom nitrogen dalam molekul.",
-            "Jumlah atom halogen dalam molekul.",
-            "Kategori biodegradabilitas senyawa."
-        ],
-        "Jenis": ["Numerik", "Numerik", "Numerik", "Numerik", "Numerik", "Biner"]
+            definition_lookup_a.get(feature_a, "Molecular descriptor QSAR dari dataset UCI")
+            for feature_a in FEATURES
+        ] + ["Kategori biodegradabilitas: NRB = 0 dan RB = 1."],
+        "Jenis": ["Numerik"] * len(FEATURES) + ["Biner"]
     })
     st.dataframe(variable_definition_a, use_container_width=True, hide_index=True)
 
@@ -362,11 +472,12 @@ with tab_b:
     )
 
     st.subheader("1. Model probabilitas dan kombinasi linear")
-    st.write("Untuk observasi ke-i, kombinasi linear lima prediktor dituliskan sebagai:")
-    st.latex(r"z_i = \beta_0 + \beta_1 nHM_i + \beta_2 C\%_i + \beta_3 nO_i + \beta_4 nN_i + \beta_5 nX_i")
+    st.write("Untuk observasi ke-i, kombinasi linear seluruh 41 prediktor dituliskan dalam bentuk umum sebagai:")
+    st.latex(r"z_i = \beta_0 + \sum_{j=1}^{41} \beta_j x_{ij}")
     st.write(
-        "β₀ merupakan intercept, sedangkan β₁ sampai β₅ merupakan koefisien untuk masing-masing "
-        "descriptor molekuler. Nilai koefisien diestimasi dari data training."
+        "β₀ merupakan intercept, βⱼ merupakan koefisien descriptor ke-j, dan xᵢⱼ "
+        "merupakan nilai descriptor ke-j pada observasi ke-i. Seluruh 41 descriptor "
+        "digunakan sebagai prediktor dan koefisien diestimasi dari data training."
     )
 
     st.subheader("2. Fungsi sigmoid")
@@ -587,8 +698,15 @@ with tab_d:
         st.error(
             "Kolom yang diperlukan tidak ditemukan: "
             + ", ".join(missing_columns)
-            + ". Pastikan file memiliki descriptor nHM, C%, nO, nN, nX, dan class."
+            + ". Aplikasi membutuhkan seluruh 41 descriptor QSAR dan kolom class."
         )
+        st.warning(
+            "Jika menggunakan dataset UCI, unggah dataset.xlsx "
+            "dan pilih sheet Data_Lengkap_Asli_UCI atau Dataset_Model_UAS. "
+            "Jika menggunakan CSV, pastikan file memiliki header kolom yang benar "
+            "atau merupakan CSV UCI asli dengan 42 kolom sesuai urutan dataset."
+        )
+        st.caption("Kolom yang terbaca: " + ", ".join(map(str, source_df.columns)))
         st.stop()
 
     duplicate_count = int(source_df.duplicated().sum())
@@ -605,8 +723,8 @@ with tab_d:
         "jumlah observasi tetap konsisten dengan sumber UCI (1.055 baris)."
     )
     st.write(
-        "Baris dengan kombinasi lima prediktor yang sama juga tidak otomatis dihapus, "
-        "karena descriptor lain pada dataset asli dapat berbeda."
+        "Baris dengan kombinasi 41 prediktor yang sama juga tidak otomatis dihapus, "
+        "karena tidak tersedia identitas unik senyawa; untuk pembagian tetap dengan seed 3009, periksa bahwa kombinasi prediktor identik tidak melintasi subset."
     )
 
     missing_target = int(cleaned_source[TARGET].isna().sum())
@@ -640,7 +758,7 @@ with tab_d:
 
     if X_all.isna().sum().sum() == 0:
         st.success(
-            "Tidak ada missing values pada lima prediktor. SimpleImputer tetap "
+            "Tidak ada missing values pada 41 prediktor. SimpleImputer tetap "
             "disediakan dalam pipeline sebagai antisipasi input baru."
         )
     else:
@@ -651,24 +769,19 @@ with tab_d:
 
     st.subheader("2. Pemilihan prediktor dan target")
     st.info(
-        "Lima prediktor yang dipilih merupakan descriptor numerik, yaitu nHM, C%, nO, nN, dan nX. "
-        "Kelima variabel menggambarkan karakteristik komposisi molekul dan dipilih agar model memiliki "
-        "minimal lima prediktor numerik sesuai ketentuan UAS. Tidak terdapat prediktor kategorik pada "
-        "lima variabel ini, sehingga one-hot encoding tidak diperlukan. Variabel target class yang "
-        "berkategori NRB/RB dikodekan menjadi NRB = 0 dan RB = 1."
+        "Seluruh 41 prediktor merupakan descriptor molekuler numerik dari dataset UCI. "
+        "Karena seluruh prediktor bersifat numerik, one-hot encoding tidak diperlukan. "
+        "Standardisasi diterapkan melalui StandardScaler di dalam pipeline. Variabel target "
+        "class yang berkategori NRB/RB dikodekan menjadi NRB = 0 dan RB = 1."
     )
     feature_table = pd.DataFrame({
         "Variabel": FEATURES + [TARGET],
-        "Peran": ["Prediktor X"] * 5 + ["Target Y"],
-        "Tipe": ["Numerik"] * 5 + ["Biner"],
+        "Peran": [f"Prediktor X{j}" for j in range(1, len(FEATURES) + 1)] + ["Target Y"],
+        "Tipe": ["Numerik"] * len(FEATURES) + ["Biner"],
         "Definisi": [
-            "Jumlah atom berat dalam molekul",
-            "Persentase atom karbon",
-            "Jumlah atom oksigen",
-            "Jumlah atom nitrogen",
-            "Jumlah atom halogen",
-            "NRB = 0 dan RB = 1"
-        ]
+            definition_lookup_a.get(feature_d, "Molecular descriptor QSAR dari UCI")
+            for feature_d in FEATURES
+        ] + ["NRB = 0 dan RB = 1"]
     })
     st.dataframe(feature_table, use_container_width=True, hide_index=True)
 
@@ -722,7 +835,7 @@ with tab_d:
         "koefisien regresi logistik dan interpretasi odds ratio dilakukan pada skala standar. "
         "Jika terdapat nilai prediktor yang kosong, SimpleImputer mengisinya menggunakan median "
         "yang dihitung dari data training. Pada dataset QSAR yang digunakan, pemeriksaan menunjukkan "
-        "tidak terdapat missing values pada lima prediktor, tetapi imputer tetap dimasukkan ke pipeline "
+        "tidak terdapat missing values pada 41 prediktor, tetapi imputer tetap dimasukkan ke pipeline "
         "agar input baru dapat diproses secara konsisten."
     )
     st.code(
@@ -793,7 +906,7 @@ with tab_e:
     st.header("E. Pembentukan Model Regresi Logistik Biner")
     st.write(
         "Model memprediksi probabilitas suatu senyawa termasuk Ready Biodegradable (RB = 1) "
-        "berdasarkan lima descriptor molekuler."
+        "berdasarkan seluruh 41 descriptor molekuler."
     )
 
     required_columns = FEATURES + [TARGET]
@@ -1477,8 +1590,8 @@ with tab_f:
         except Exception as exc:
             st.error(f"Evaluasi Bagian F tidak dapat dijalankan: {exc}")
             st.info(
-                "Periksa apakah dataset memiliki lima prediktor numerik "
-                "nHM, C%, nO, nN, nX dan target class dengan dua kategori NRB/RB."
+                "Periksa apakah dataset memiliki seluruh 41 prediktor numerik "
+                "dan target class dengan dua kategori NRB/RB."
             )
 
 
@@ -1891,7 +2004,7 @@ with tab_g:
                 f"Analisis threshold Bagian G tidak dapat dijalankan: {exc}"
             )
             st.info(
-                "Pastikan dataset memiliki kolom nHM, C%, nO, nN, nX, dan class "
+                "Pastikan dataset memiliki seluruh 41 descriptor numerik dan kolom class "
                 "dengan dua kategori target NRB/RB."
             )
 
@@ -1903,7 +2016,7 @@ with tab_h:
     st.header("H. Implementasi Sistem Prediksi")
     st.write(
         "Aplikasi menyediakan prediksi biodegradabilitas secara individual dan batch. "
-        "Model menggunakan lima descriptor molekuler: nHM, C%, nO, nN, dan nX."
+        "Model menggunakan seluruh 41 descriptor molekuler dari dataset QSAR Biodegradation."
     )
 
     st.info(
@@ -2028,49 +2141,23 @@ with tab_h:
             # ------------------------------------------------
             st.subheader("3. Prediksi individual")
             st.write(
-                "Masukkan nilai lima descriptor molekuler untuk satu senyawa. "
+                "Masukkan nilai seluruh 41 descriptor molekuler untuk satu senyawa. "
                 "Semua input wajib diisi dengan angka."
             )
 
             with st.form("individual_prediction_form_h"):
-                input_col1_h, input_col2_h = st.columns(2)
-                with input_col1_h:
-                    value_nhm_h = st.number_input(
-                        "nHM",
-                        value=None,
-                        placeholder="Masukkan nilai nHM",
-                        format="%.6f",
-                        help="Jumlah atom berat pada molekul."
-                    )
-                    value_c_h = st.number_input(
-                        "C%",
-                        value=None,
-                        placeholder="Masukkan nilai C%",
-                        format="%.6f",
-                        help="Persentase atom karbon."
-                    )
-                    value_no_h = st.number_input(
-                        "nO",
-                        value=None,
-                        placeholder="Masukkan nilai nO",
-                        format="%.6f",
-                        help="Jumlah atom oksigen."
-                    )
-                with input_col2_h:
-                    value_nn_h = st.number_input(
-                        "nN",
-                        value=None,
-                        placeholder="Masukkan nilai nN",
-                        format="%.6f",
-                        help="Jumlah atom nitrogen."
-                    )
-                    value_nx_h = st.number_input(
-                        "nX",
-                        value=None,
-                        placeholder="Masukkan nilai nX",
-                        format="%.6f",
-                        help="Jumlah atom halogen."
-                    )
+                input_values_h = {}
+                input_columns_h = st.columns(3)
+                for feature_index_h, feature_name_h in enumerate(FEATURES):
+                    with input_columns_h[feature_index_h % 3]:
+                        input_values_h[feature_name_h] = st.number_input(
+                            label=feature_name_h,
+                            value=None,
+                            placeholder=f"Masukkan nilai {feature_name_h}",
+                            format="%.6f",
+                            key=f"individual_input_h_{feature_index_h}",
+                            help="Masukkan nilai descriptor sesuai definisi dan satuan pada dataset QSAR."
+                        )
 
                 submit_individual_h = st.form_submit_button(
                     "Prediksi biodegradabilitas",
@@ -2078,22 +2165,21 @@ with tab_h:
                 )
 
             if submit_individual_h:
-                individual_values_h = [
-                    value_nhm_h, value_c_h, value_no_h, value_nn_h, value_nx_h
+                missing_individual_h = [
+                    name for name, value in input_values_h.items()
+                    if value is None
                 ]
-                if any(value is None for value in individual_values_h):
+                if missing_individual_h:
                     st.error(
-                        "Prediksi tidak dapat dijalankan. Lengkapi kelima input "
-                        "nHM, C%, nO, nN, dan nX terlebih dahulu."
+                        f"Prediksi belum dapat dijalankan. Lengkapi {len(missing_individual_h)} "
+                        "descriptor yang masih kosong: "
+                        + ", ".join(missing_individual_h)
                     )
                 else:
-                    individual_input_h = pd.DataFrame([{
-                        "nHM": value_nhm_h,
-                        "C%": value_c_h,
-                        "nO": value_no_h,
-                        "nN": value_nn_h,
-                        "nX": value_nx_h
-                    }], columns=FEATURES)
+                    individual_input_h = pd.DataFrame(
+                        [input_values_h],
+                        columns=FEATURES
+                    )
 
                     individual_probabilities_h = (
                         prediction_pipeline_h.predict_proba(individual_input_h)[0]
@@ -2187,8 +2273,8 @@ with tab_h:
             # ------------------------------------------------
             st.subheader("4. Prediksi batch melalui unggahan file")
             st.write(
-                "Unggah file CSV atau Excel yang memiliki lima kolom prediktor "
-                "nHM, C%, nO, nN, dan nX. Setiap baris mewakili satu senyawa."
+                "Unggah file CSV atau Excel yang memiliki seluruh 41 kolom prediktor "
+                "sesuai 41 nama kolom pada dataset UCI. Setiap baris mewakili satu senyawa."
             )
 
             batch_file_h = st.file_uploader(
@@ -2234,7 +2320,7 @@ with tab_h:
                             + ", ".join(missing_batch_cols_h)
                         )
                         st.caption(
-                            "Pastikan nama kolom ditulis tepat: nHM, C%, nO, nN, nX."
+                            "Pastikan file memiliki seluruh 41 nama descriptor sesuai header dataset UCI."
                         )
                     elif batch_raw_h.empty:
                         st.error("File tidak memiliki baris data untuk diprediksi.")
@@ -2304,7 +2390,7 @@ with tab_h:
                                 )
                             else:
                                 st.success(
-                                    "Nama kolom, tipe data, dan kelengkapan lima "
+                                    "Nama kolom, tipe data, dan kelengkapan 41 "
                                     "prediktor berhasil diperiksa."
                                 )
 
@@ -2400,7 +2486,7 @@ with tab_h:
                     )
                     st.info(
                         "Gunakan file CSV atau XLSX yang dapat dibaca dan pastikan "
-                        "lima kolom prediktor tersedia."
+                        "41 kolom prediktor tersedia."
                     )
 
             # ------------------------------------------------
@@ -2556,7 +2642,7 @@ with tab_h:
             st.error(f"Bagian H tidak dapat dijalankan: {exc}")
             st.info(
                 "Periksa sheet sumber dan pastikan target class memiliki kategori "
-                "NRB/RB atau kode 0/1 serta prediktor nHM, C%, nO, nN, dan nX."
+                "NRB/RB atau kode 0/1 serta seluruh 41 prediktor numerik."
             )
 
 
@@ -2637,7 +2723,7 @@ with tab_i:
 
             st.subheader("1. Interpretasi koefisien dan odds ratio")
             st.write(
-                "Model menggunakan lima prediktor yang telah distandardisasi. "
+                "Model menggunakan 41 prediktor yang telah distandardisasi. "
                 "Karena itu, setiap koefisien menunjukkan perubahan log-odds "
                 "kelas RB untuk kenaikan satu standar deviasi pada prediktor "
                 "tersebut, dengan prediktor lain dianggap tetap."
@@ -2692,13 +2778,21 @@ with tab_i:
             )
 
             # Coefficient chart.
-            fig_coef_i, ax_coef_i = plt.subplots(figsize=(8, 4.5))
-            ax_coef_i.bar(FEATURES, coef_i, edgecolor="black")
-            ax_coef_i.axhline(0, linewidth=1)
-            ax_coef_i.set_title("Koefisien Regresi Logistik")
-            ax_coef_i.set_xlabel("Prediktor")
-            ax_coef_i.set_ylabel("Koefisien pada skala standardisasi")
-            ax_coef_i.grid(axis="y", alpha=0.25)
+            coef_plot_i = pd.DataFrame({
+                "Prediktor": FEATURES,
+                "Koefisien": coef_i
+            }).sort_values("Koefisien")
+            fig_coef_i, ax_coef_i = plt.subplots(figsize=(10, 13))
+            ax_coef_i.barh(
+                coef_plot_i["Prediktor"],
+                coef_plot_i["Koefisien"],
+                edgecolor="black"
+            )
+            ax_coef_i.axvline(0, linewidth=1)
+            ax_coef_i.set_title("Koefisien Regresi Logistik – 41 Prediktor")
+            ax_coef_i.set_xlabel("Koefisien pada skala standardisasi")
+            ax_coef_i.set_ylabel("Molecular descriptor")
+            ax_coef_i.grid(axis="x", alpha=0.25)
             fig_coef_i.tight_layout()
             st.pyplot(fig_coef_i, use_container_width=True)
             plt.close(fig_coef_i)
@@ -2872,7 +2966,7 @@ with tab_i:
             st.markdown(
                 f"""
                 **Temuan 1 – Koefisien dan odds ratio.**  
-                Di antara lima prediktor pada model yang dilatih, **{largest_feature_i}**
+                Di antara 41 prediktor pada model yang dilatih, **{largest_feature_i}**
                 memiliki nilai koefisien absolut terbesar, yaitu {largest_beta_i:.6f},
                 dengan odds ratio {largest_or_i:.6f}. Arah koefisiennya {largest_direction_i}.
                 Karena prediktor distandardisasi, interpretasinya mengacu pada kenaikan
@@ -2910,7 +3004,7 @@ with tab_i:
                 "Evaluasi menggunakan beberapa metrik, confusion matrix, ROC, dan ROC-AUC."
             ]
             limitations_i = [
-                "Model hanya menggunakan lima descriptor molekuler yang dipilih dari dataset, sehingga informasi dari descriptor lain tidak dimanfaatkan.",
+                "Penggunaan seluruh 41 descriptor memanfaatkan informasi fitur pada dataset sumber, tetapi interpretasi perlu memperhatikan kemungkinan korelasi antar-descriptor dan kompleksitas model.",
                 "Regresi logistik mengasumsikan hubungan linear antara prediktor dan log-odds; pola nonlinier atau interaksi yang tidak dimasukkan dapat tidak tertangkap.",
                 "Hasil evaluasi berasal dari satu pembagian training-testing dengan random_state 3009, sehingga performa pada pembagian atau data eksternal lain dapat berbeda.",
                 "Prediksi model merupakan estimasi berdasarkan descriptor dan dataset yang digunakan, bukan pengganti pengujian biodegradasi secara eksperimental."
@@ -2928,8 +3022,8 @@ with tab_i:
 
             st.subheader("6. Kesimpulan")
             st.write(
-                f"Berdasarkan pemodelan menggunakan lima descriptor molekuler "
-                f"nHM, C%, nO, nN, dan nX, regresi logistik biner dapat digunakan "
+                f"Berdasarkan pemodelan menggunakan seluruh 41 descriptor molekuler dari dataset QSAR Biodegradation, "
+                f"regresi logistik biner dapat digunakan "
                 f"untuk memperkirakan probabilitas biodegradabilitas senyawa kimia "
                 f"ke dalam kelas NRB (0) dan RB (1). Pada data testing dan threshold "
                 f"0,50, model memperoleh accuracy {metrics_i['Accuracy'] * 100:.2f}% "
@@ -2987,8 +3081,7 @@ with tab_i:
         except Exception as exc:
             st.error(f"Interpretasi Bagian I tidak dapat dibuat: {exc}")
             st.info(
-                "Periksa kembali dataset, target class, dan lima descriptor "
-                "nHM, C%, nO, nN, serta nX."
+                "Periksa kembali dataset, seluruh 41 descriptor, dan target class."
             )
 
 
@@ -3026,7 +3119,7 @@ with tab_j:
             "230803009",
             "Regresi Logistik Biner",
             "QSAR Biodegradation – UCI Machine Learning Repository",
-            "Memprediksi kategori Ready Biodegradable (RB = 1) atau Not Ready Biodegradable (NRB = 0) berdasarkan nHM, C%, nO, nN, dan nX."
+            "Memprediksi kategori Ready Biodegradable (RB = 1) atau Not Ready Biodegradable (NRB = 0) berdasarkan seluruh 41 molecular descriptors."
         ]
     })
     st.dataframe(
@@ -3040,8 +3133,8 @@ with tab_j:
         {
             "No": 1,
             "Fungsi yang diuji": "Unggah dataset Excel (.xlsx)",
-            "Langkah pengujian": "Unggah file QSAR dengan sheet dataset yang sesuai.",
-            "Hasil yang diharapkan": "File terbaca, nama sheet tampil, dan tabel dataset dapat dilihat.",
+            "Langkah pengujian": "Unggah file QSAR dengan 41 descriptor numerik dan satu target class pada sheet Data_Lengkap_Asli_UCI.",
+            "Hasil yang diharapkan": "File terbaca, seluruh 41 descriptor dan target class tersedia, serta tabel dataset dapat dilihat.",
             "Status": "Belum diuji",
             "Catatan / hasil aktual": ""
         },
@@ -3049,14 +3142,14 @@ with tab_j:
             "No": 2,
             "Fungsi yang diuji": "Unggah dataset CSV (.csv)",
             "Langkah pengujian": "Unggah salinan dataset dalam format CSV.",
-            "Hasil yang diharapkan": "File CSV terbaca dan data ditampilkan tanpa kehilangan nama kolom.",
+            "Hasil yang diharapkan": "File CSV terbaca dengan seluruh 41 nama descriptor dan target class tanpa kehilangan header.",
             "Status": "Belum diuji",
             "Catatan / hasil aktual": ""
         },
         {
             "No": 3,
             "Fungsi yang diuji": "Validasi format dan kolom input",
-            "Langkah pengujian": "Coba unggah file dengan format tidak sesuai atau tanpa kolom prediktor wajib pada prediksi batch.",
+            "Langkah pengujian": "Coba unggah file dengan format tidak sesuai atau tanpa satu/beberapa dari 41 kolom prediktor pada prediksi batch.",
             "Hasil yang diharapkan": "Aplikasi menolak input yang tidak sesuai dan menampilkan pesan kesalahan yang informatif.",
             "Status": "Belum diuji",
             "Catatan / hasil aktual": ""
@@ -3120,7 +3213,7 @@ with tab_j:
         {
             "No": 11,
             "Fungsi yang diuji": "Prediksi individual",
-            "Langkah pengujian": "Buka tab H, masukkan lima descriptor numerik, lalu jalankan prediksi.",
+            "Langkah pengujian": "Buka tab H, masukkan seluruh 41 descriptor numerik, lalu jalankan prediksi individual.",
             "Hasil yang diharapkan": "Probabilitas NRB/RB dan kelas hasil prediksi ditampilkan.",
             "Status": "Belum diuji",
             "Catatan / hasil aktual": ""
@@ -3128,7 +3221,7 @@ with tab_j:
         {
             "No": 12,
             "Fungsi yang diuji": "Validasi input individual",
-            "Langkah pengujian": "Coba jalankan prediksi individual tanpa melengkapi seluruh lima input.",
+            "Langkah pengujian": "Coba jalankan prediksi individual tanpa melengkapi seluruh 41 input.",
             "Hasil yang diharapkan": "Aplikasi meminta pengguna melengkapi input sebelum prediksi dijalankan.",
             "Status": "Belum diuji",
             "Catatan / hasil aktual": ""
@@ -3136,7 +3229,7 @@ with tab_j:
         {
             "No": 13,
             "Fungsi yang diuji": "Prediksi batch",
-            "Langkah pengujian": "Unggah file CSV/XLSX baru dengan kolom nHM, C%, nO, nN, dan nX, lalu jalankan prediksi.",
+            "Langkah pengujian": "Unggah file CSV/XLSX baru dengan seluruh 41 kolom descriptor, lalu jalankan prediksi batch.",
             "Hasil yang diharapkan": "Prediksi seluruh baris berhasil dan tabel probabilitas serta kelas tampil.",
             "Status": "Belum diuji",
             "Catatan / hasil aktual": ""
